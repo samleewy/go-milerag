@@ -8,10 +8,14 @@ import (
 	"os"
 	"path"
 
+	"google.golang.org/protobuf/types/known/structpb"
+	"samleewy.com/milerag/internal/conversionutils"
 	"samleewy.com/milerag/internal/fileutils"
 
+	"github.com/joho/godotenv"
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/responses"
+	"github.com/pinecone-io/go-pinecone/v5/pinecone"
 )
 
 type ChunkResult struct {
@@ -22,7 +26,15 @@ type ChunkResult struct {
 func main() {
 	const skipLLM = true
 
+	godotenv.Load()
+
 	openaiClient := openai.NewClient()
+	pc, err := pinecone.NewClient(pinecone.NewClientParams{
+		ApiKey: os.Getenv("PINECONE_API_KEY"),
+	})
+	if err != nil {
+		log.Fatalf("unable to initialize pinecone client: %v", err)
+	}
 
 	dirNames, err := fileutils.ListFolderNameInDir("./output")
 	if err != nil {
@@ -77,6 +89,7 @@ func main() {
 			}
 		}
 
+		var vectorsToPushPinecone []*pinecone.Vector
 		for _, chunkResult := range chunkResultList {
 			chunkOutputPath := path.Join(dirPath, "chunks", fmt.Sprintf("%s.md", chunkResult.ID))
 			log.Printf("[chunk] writing to: %s", chunkOutputPath)
@@ -96,12 +109,32 @@ func main() {
 				log.Printf("unable to stringify embeddings to JSON: %v", err)
 			}
 
+			// save into output/chunks/embeddings for cache
 			chunkEmbeddingOutputPath := path.Join(dirPath, "chunks", "embeddings", fmt.Sprintf("%s.json", chunkResult.ID))
 			err = fileutils.WriteFileAndCreateDir(chunkEmbeddingOutputPath, embeddingsJson)
 			if err != nil {
 				log.Printf("failed to write into %s: %v", chunkEmbeddingOutputPath, err)
 			}
+			embeddingsInFloat32 := conversionutils.Float64ToFloat32(embeddingsResp[0].Embedding)
+			metadataMap := map[string]any{
+				"chunk_text": chunkResult.Text,
+			}
+			metadata, err := structpb.NewStruct(metadataMap)
+
+			// upsert into pinecone
+			vector := pinecone.Vector{
+				Id:       fmt.Sprintf("%s-%s", dirName, chunkResult.ID),
+				Values:   &embeddingsInFloat32,
+				Metadata: metadata,
+			}
+			vectorsToPushPinecone = append(vectorsToPushPinecone, &vector)
 		}
+
+		count, err := upsertEmbeddings(pc, vectorsToPushPinecone)
+		if err != nil {
+			log.Fatalf("unable to upsert embeddings to pinecone: %v", err)
+		}
+		log.Printf("[pinecone] upserted %v vector", count)
 	}
 }
 
