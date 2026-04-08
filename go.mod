@@ -13,6 +13,7 @@ require (
 	github.com/go-jose/go-jose/v3 v3.0.5 // indirect
 	github.com/go-stack/stack v1.8.1 // indirect
 	github.com/google/uuid v1.6.0 // indirect
+	github.com/joho/godotenv v1.5.1 // indirect
 	github.com/oapi-codegen/runtime v1.1.1 // indirect
 	github.com/openai/openai-go/v3 v3.30.0 // indirect
 	github.com/pinecone-io/go-pinecone/v5 v5.4.1 // indirect
