@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -11,10 +10,10 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 	"samleewy.com/milerag/internal/conversionutils"
 	"samleewy.com/milerag/internal/fileutils"
+	"samleewy.com/milerag/internal/llmutils"
 
 	"github.com/joho/godotenv"
 	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/responses"
 	"github.com/pinecone-io/go-pinecone/v5/pinecone"
 )
 
@@ -24,7 +23,7 @@ type ChunkResult struct {
 }
 
 func main() {
-	const skipLLM = true
+	const skipLLM = false
 
 	godotenv.Load()
 
@@ -100,7 +99,7 @@ func main() {
 
 			// send to openai for embedding
 			log.Printf("[LLM embedding] getting embeddings")
-			embeddingsResp, err := getEmbeddingsFromLlm(&openaiClient, chunkResult.Text)
+			embeddingsResp, err := llmutils.GetEmbeddingsFromLlm(&openaiClient, chunkResult.Text)
 			if err != nil {
 				log.Printf("failed to get embeddings from openai for %s: %v", chunkOutputPath, err)
 			}
@@ -189,40 +188,10 @@ func sendMarkdownToLlm(client *openai.Client, markdown string) (string, error) {
     ----------
     <chunk text that has been tidied>
 
-    Output your response in JSON. In the following format:
-    [{ "id": "<section_file_name_with_no_extension>", "chunk_text": "" }]
+    Output your response in JSON.
+	In the following format:
+    [{ "id": "<section_file_name_with_no_extension>", "chunk_text": "<this has to be all in one line, for new lines, use forward slash n>" }]
 	`
 
-	resp, err := client.Responses.New(context.Background(), responses.ResponseNewParams{
-		Input: responses.ResponseNewParamsInputUnion{
-			OfInputItemList: responses.ResponseInputParam{
-				{OfMessage: &responses.EasyInputMessageParam{
-					Role:    responses.EasyInputMessageRoleSystem,
-					Content: responses.EasyInputMessageContentUnionParam{OfString: openai.String(prompt)},
-				}},
-				{OfMessage: &responses.EasyInputMessageParam{
-					Role:    responses.EasyInputMessageRoleUser,
-					Content: responses.EasyInputMessageContentUnionParam{OfString: openai.String(markdown)},
-				}},
-			},
-		},
-		Model: openai.ChatModelGPT5Mini,
-	})
-	if err != nil {
-		return "", err
-	}
-	return resp.OutputText(), nil
-}
-
-func getEmbeddingsFromLlm(client *openai.Client, str string) ([]openai.Embedding, error) {
-	resp, err := client.Embeddings.New(context.Background(), openai.EmbeddingNewParams{
-		Input: openai.EmbeddingNewParamsInputUnion{
-			OfString: openai.String(str),
-		},
-		Model: openai.EmbeddingModelTextEmbedding3Large,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return resp.Data, nil
+	return llmutils.SendOpenAiResponse(client, prompt, markdown)
 }
