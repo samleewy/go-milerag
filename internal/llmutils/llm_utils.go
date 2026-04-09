@@ -7,10 +7,10 @@ import (
 	"github.com/openai/openai-go/v3/responses"
 )
 
-func GetEmbeddingsFromLlm(client *openai.Client, str string) ([]openai.Embedding, error) {
+func GetEmbeddingsFromLlm(client *openai.Client, strs []string) ([]openai.Embedding, error) {
 	resp, err := client.Embeddings.New(context.Background(), openai.EmbeddingNewParams{
 		Input: openai.EmbeddingNewParamsInputUnion{
-			OfString: openai.String(str),
+			OfArrayOfStrings: strs,
 		},
 		Model: openai.EmbeddingModelTextEmbedding3Large,
 	})
