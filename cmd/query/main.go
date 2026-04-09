@@ -40,7 +40,7 @@ func main() {
 	scanner.Scan()
 	query := scanner.Text()
 
-	embeddings, err := llmutils.GetEmbeddingsFromLlm(&openaiClient, query)
+	embeddings, err := llmutils.GetEmbeddingsFromLlm(&openaiClient, []string{query})
 	if err != nil {
 		log.Fatalf("unable to get embeddings from llm: %v", err)
 	}
@@ -48,7 +48,7 @@ func main() {
 
 	res, err := idxConnection.QueryByVectorValues(context.Background(), &pinecone.QueryByVectorValuesRequest{
 		Vector:          conversionutils.Float64ToFloat32(vectors),
-		TopK:            5,
+		TopK:            10,
 		IncludeMetadata: true,
 	})
 	if err != nil {

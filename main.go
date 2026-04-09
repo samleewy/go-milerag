@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path"
+	"sync"
 
 	"google.golang.org/protobuf/types/known/structpb"
 	"samleewy.com/milerag/internal/conversionutils"
@@ -39,102 +40,115 @@ func main() {
 	if err != nil {
 		log.Fatalf("unable to get list folder name (scraped article folder) from output: %v", err)
 	}
+
+	var wg sync.WaitGroup
 	for _, dirName := range dirNames {
-		log.Printf("[processing] %s", dirName)
-		dirPath := path.Join("./output", dirName)
-		htmlPath := path.Join(dirPath, "clean.html")
+		wg.Add(1)
 
-		htmlInBytes, err := os.ReadFile(htmlPath)
-		if err != nil {
-			log.Fatalf("unable to read file %s: %v", htmlPath, err)
-		}
-		html := string(htmlInBytes)
+		go func() {
+			defer wg.Done()
+			log.Printf("[processing] %s", dirName)
+			dirPath := path.Join("./output", dirName)
+			htmlPath := path.Join(dirPath, "clean.html")
 
-		// to markdown
-		markdown, err := convertHtmlToMarkdown(html)
-		if err != nil {
-			log.Fatalf("unable to convert to markdown: %v", err)
-		}
-		err = fileutils.WriteFileAndCreateDir(fmt.Sprintf("%s/result.md", dirPath), []byte(markdown))
-		if err != nil {
-			log.Fatalf("unable to save file result.md: %v", err)
-		}
-
-		// call openai
-		var chunkResultList []ChunkResult
-		llmOutputPath := fmt.Sprintf("%s/llm_output.json", dirPath)
-		if skipLLM {
-			log.Printf("Skipping LLM call, getting results from %s", llmOutputPath)
-			llmOutputText, err := os.ReadFile(llmOutputPath)
+			htmlInBytes, err := os.ReadFile(htmlPath)
 			if err != nil {
-				log.Printf("unable to read file %s: %v", llmOutputPath, err)
+				log.Fatalf("unable to read file %s: %v", htmlPath, err)
 			}
-			err = json.Unmarshal([]byte(llmOutputText), &chunkResultList)
-			if err != nil {
-				log.Printf("error deserialising JSON: %v", err)
-			}
-		} else {
-			log.Println("calling LLM")
-			llmResponseStr, err := sendMarkdownToLlm(&openaiClient, markdown)
-			if err != nil {
-				log.Printf("unable to get response from LLM: %v", err)
-			}
-			err = fileutils.WriteFileAndCreateDir(llmOutputPath, []byte(llmResponseStr))
-			log.Println("done with LLM")
+			html := string(htmlInBytes)
 
-			err = json.Unmarshal([]byte(llmResponseStr), &chunkResultList)
+			// to markdown
+			markdown, err := convertHtmlToMarkdown(html)
 			if err != nil {
-				log.Printf("error deserialising JSON: %v", err)
+				log.Fatalf("unable to convert to markdown: %v", err)
 			}
-		}
-
-		var vectorsToPushPinecone []*pinecone.Vector
-		for _, chunkResult := range chunkResultList {
-			chunkOutputPath := path.Join(dirPath, "chunks", fmt.Sprintf("%s.md", chunkResult.ID))
-			log.Printf("[chunk] writing to: %s", chunkOutputPath)
-			err = fileutils.WriteFileAndCreateDir(chunkOutputPath, []byte(chunkResult.Text))
+			err = fileutils.WriteFileAndCreateDir(fmt.Sprintf("%s/result.md", dirPath), []byte(markdown))
 			if err != nil {
-				log.Printf("failed to write into %s: %v", chunkOutputPath, err)
+				log.Fatalf("unable to save file result.md: %v", err)
 			}
 
-			// send to openai for embedding
-			log.Printf("[LLM embedding] getting embeddings")
-			embeddingsResp, err := llmutils.GetEmbeddingsFromLlm(&openaiClient, chunkResult.Text)
-			if err != nil {
-				log.Printf("failed to get embeddings from openai for %s: %v", chunkOutputPath, err)
-			}
-			embeddingsJson, err := json.Marshal(embeddingsResp[0].Embedding)
-			if err != nil {
-				log.Printf("unable to stringify embeddings to JSON: %v", err)
+			// call openai
+			var chunkResultList []ChunkResult
+			llmOutputPath := fmt.Sprintf("%s/llm_output.json", dirPath)
+			if skipLLM {
+				log.Printf("Skipping LLM call, getting results from %s", llmOutputPath)
+				llmOutputText, err := os.ReadFile(llmOutputPath)
+				if err != nil {
+					log.Printf("unable to read file %s: %v", llmOutputPath, err)
+				}
+				err = json.Unmarshal([]byte(llmOutputText), &chunkResultList)
+				if err != nil {
+					log.Printf("error deserialising JSON: %v", err)
+				}
+			} else {
+				log.Println("calling LLM")
+				llmResponseStr, err := sendMarkdownToLlm(&openaiClient, markdown)
+				if err != nil {
+					log.Printf("unable to get response from LLM: %v", err)
+				}
+				err = fileutils.WriteFileAndCreateDir(llmOutputPath, []byte(llmResponseStr))
+				log.Println("done with LLM")
+
+				err = json.Unmarshal([]byte(llmResponseStr), &chunkResultList)
+				if err != nil {
+					log.Printf("error deserialising JSON: %v", err)
+				}
 			}
 
-			// save into output/chunks/embeddings for cache
-			chunkEmbeddingOutputPath := path.Join(dirPath, "chunks", "embeddings", fmt.Sprintf("%s.json", chunkResult.ID))
-			err = fileutils.WriteFileAndCreateDir(chunkEmbeddingOutputPath, embeddingsJson)
+			var vectorsToPushPinecone []*pinecone.Vector
+			var chunkResultTextList []string
+
+			for _, chunkResult := range chunkResultList {
+				chunkOutputPath := path.Join(dirPath, "chunks", fmt.Sprintf("%s.md", chunkResult.ID))
+				log.Printf("[chunk] writing to: %s", chunkOutputPath)
+				err = fileutils.WriteFileAndCreateDir(chunkOutputPath, []byte(chunkResult.Text))
+				if err != nil {
+					log.Printf("failed to write into %s: %v", chunkOutputPath, err)
+				}
+				chunkResultTextList = append(chunkResultTextList, chunkResult.Text)
+			}
+
+			embeddingsResp, err := llmutils.GetEmbeddingsFromLlm(&openaiClient, chunkResultTextList)
 			if err != nil {
-				log.Printf("failed to write into %s: %v", chunkEmbeddingOutputPath, err)
+				log.Printf("failed to get embeddings from openai for %v: %v", chunkResultTextList, err)
 			}
-			embeddingsInFloat32 := conversionutils.Float64ToFloat32(embeddingsResp[0].Embedding)
-			metadataMap := map[string]any{
-				"chunk_text": chunkResult.Text,
-			}
-			metadata, err := structpb.NewStruct(metadataMap)
 
-			// upsert into pinecone
-			vector := pinecone.Vector{
-				Id:       fmt.Sprintf("%s-%s", dirName, chunkResult.ID),
-				Values:   &embeddingsInFloat32,
-				Metadata: metadata,
-			}
-			vectorsToPushPinecone = append(vectorsToPushPinecone, &vector)
-		}
+			for idx, chunkResult := range chunkResultList {
+				embeddingsJson, err := json.Marshal(embeddingsResp[idx].Embedding)
+				if err != nil {
+					log.Printf("unable to stringify embeddings to JSON: %v", err)
+				}
 
-		count, err := upsertEmbeddings(pc, vectorsToPushPinecone)
-		if err != nil {
-			log.Fatalf("unable to upsert embeddings to pinecone: %v", err)
-		}
-		log.Printf("[pinecone] upserted %v vector", count)
+				// save into output/chunks/embeddings for cache
+				chunkEmbeddingOutputPath := path.Join(dirPath, "chunks", "embeddings", fmt.Sprintf("%s.json", chunkResult.ID))
+				err = fileutils.WriteFileAndCreateDir(chunkEmbeddingOutputPath, embeddingsJson)
+				if err != nil {
+					log.Printf("failed to write into %s: %v", chunkEmbeddingOutputPath, err)
+				}
+				embeddingsInFloat32 := conversionutils.Float64ToFloat32(embeddingsResp[0].Embedding)
+				metadataMap := map[string]any{
+					"chunk_text": chunkResult.Text,
+				}
+				metadata, err := structpb.NewStruct(metadataMap)
+
+				// upsert into pinecone
+				vector := pinecone.Vector{
+					Id:       fmt.Sprintf("%s-%s", dirName, chunkResult.ID),
+					Values:   &embeddingsInFloat32,
+					Metadata: metadata,
+				}
+				vectorsToPushPinecone = append(vectorsToPushPinecone, &vector)
+			}
+
+			count, err := upsertEmbeddings(pc, vectorsToPushPinecone)
+			if err != nil {
+				log.Fatalf("unable to upsert embeddings to pinecone: %v", err)
+			}
+			log.Printf("[pinecone] upserted %v vector", count)
+		}()
 	}
+
+	wg.Wait()
 }
 
 func sendMarkdownToLlm(client *openai.Client, markdown string) (string, error) {
